@@ -60,6 +60,16 @@ OUTPUT_HTML = "gjd_dashboard.html"
 OUTPUT_ALIAS = "index.html"      # 同时写一份 index.html，方便 GitHub Pages 直接当首页
 CACHE_DIR = "cache"
 
+# ---------------- 抓数限流保护 ----------------
+# 东方财富 push2 行情服务器对同一 IP 的短时并发很敏感，冷启动全量回抓会直接
+# 返回 Push2RateLimitError。这里做两件事：请求之间加随机休眠 + 降低并发。
+REQUEST_SLEEP_MIN = 0.3          # 每次外部请求前随机休眠下限（秒）
+REQUEST_SLEEP_MAX = 0.8          # 上限（秒）
+SSE_WORKERS = 4                  # 上交所逐日抓取的线程数（原 8，降到 4 更稳）
+RETRY_TIMES = 3                  # 单个请求最多重试次数
+RETRY_BACKOFF = 1.2              # 重试退避基数：sleep(BACKOFF * 2**n + 随机抖动)
+CACHE_STALE_DAYS = 1             # 缓存末日落后今日超过该天数则自动增量刷新
+
 # ---------------- 微信推送 ----------------
 # 取值优先级：已存在的环境变量 > 项目根目录 .env > 空字符串
 # 仓库里不保存任何密钥：本地写 .env（已 gitignore），

@@ -12,6 +12,7 @@ AKShare 版本敏感，接口在 1.20.x 有过更名/改参，这里做了兼容
 from __future__ import annotations
 
 import os
+import random
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime
@@ -23,11 +24,50 @@ import config as C
 
 
 # --------------------------------------------------------------------------- #
+# 限流保护：请求节流 + 退避重试
+#   东方财富 push2 服务器对同一 IP 的短时请求量很敏感，冷启动全量回抓
+#   （1700 个交易日）会直接 Push2RateLimitError。仓库里带上 cache/ 底库后，
+#   云端每次只需补最近 1~3 天，再叠加下面的随机休眠就非常安全。
+# --------------------------------------------------------------------------- #
+def _polite() -> None:
+    """每次外部请求前小幅随机休眠，打散请求节奏。"""
+    time.sleep(random.uniform(C.REQUEST_SLEEP_MIN, C.REQUEST_SLEEP_MAX))
+
+
+def _backoff(attempt: int) -> None:
+    """指数退避 + 抖动：1.2s / 2.4s / 4.8s 左右。"""
+    time.sleep(C.RETRY_BACKOFF * (2 ** attempt) + random.uniform(0, 0.4))
+
+
+def _is_rate_limited(err: Exception) -> bool:
+    """识别东财限流异常（不同 akshare 版本异常类名不一致，按关键字兜底）。"""
+    name = type(err).__name__.lower()
+    msg = str(err).lower()
+    return ("ratelimit" in name or "rate_limit" in name
+            or "限流" in str(err) or "429" in msg or "too many" in msg)
+
+
+# --------------------------------------------------------------------------- #
 # 缓存工具
 # --------------------------------------------------------------------------- #
 def _cache_path(name: str) -> str:
     os.makedirs(C.CACHE_DIR, exist_ok=True)
     return os.path.join(C.CACHE_DIR, name)
+
+
+def _cache_stale(df: pd.DataFrame | None, col: str = "date") -> bool:
+    """缓存末日是否已落后于「最近一个可能的交易日」。
+
+    判定口径：缓存最大日期 < 今天 - CACHE_STALE_DAYS 天即视为需要刷新。
+    这样周一早上会自动补上周五之后的数据，周末运行则不会白跑一次请求。
+    """
+    if df is None or df.empty or col not in df.columns:
+        return True
+    last = pd.to_datetime(df[col]).max()
+    if pd.isna(last):
+        return True
+    cutoff = pd.Timestamp.today().normalize() - pd.Timedelta(days=C.CACHE_STALE_DAYS)
+    return last.normalize() < cutoff
 
 
 def _read_cache(name: str, parse_dates: tuple = ("date",)) -> pd.DataFrame | None:
@@ -73,20 +113,36 @@ def _save_covered(fname: str, dates) -> None:
 # 1. 指数
 # --------------------------------------------------------------------------- #
 def fetch_index(refresh: bool = False, code: str | None = None) -> pd.DataFrame:
-    """指数日线，返回 DatetimeIndex + [open, high, low, close, volume]。"""
+    """指数日线，返回 DatetimeIndex + [open, high, low, close, volume]。
+
+    缓存命中且未过期时直接用；落后于最新交易日才补抓一次（单请求，成本极低）。
+    """
     code = code or C.INDEX_CODE
     name = f"index_{code}.csv"
     df = None if refresh else _read_cache(name)
 
-    if df is None or df.empty:
+    if df is None or df.empty or _cache_stale(df):
         print(f"[数据] 抓取 {C.INDEX_CODES.get(code, code)} 日线 ...")
-        try:
-            raw = ak.index_zh_daily_sina(symbol=code)
-        except Exception:                                   # 兼容旧版 AKShare
-            raw = ak.stock_zh_index_daily(symbol=code)
-        df = raw.rename(columns={"date": "date"})
-        df["date"] = pd.to_datetime(df["date"])
-        _write_cache(name, df)
+        for attempt in range(C.RETRY_TIMES):
+            try:
+                _polite()
+                try:
+                    raw = ak.index_zh_daily_sina(symbol=code)
+                except Exception:                           # 兼容旧版 AKShare
+                    raw = ak.stock_zh_index_daily(symbol=code)
+                df = raw.rename(columns={"date": "date"})
+                df["date"] = pd.to_datetime(df["date"])
+                _write_cache(name, df)
+                break
+            except Exception as e:                          # noqa: BLE001
+                if attempt == C.RETRY_TIMES - 1:
+                    if df is None or df.empty:
+                        raise
+                    print(f"[数据] {code} 刷新失败（{type(e).__name__}），沿用旧缓存")
+                else:
+                    _backoff(attempt)
+        if df is None or df.empty:
+            raise RuntimeError(f"{code} 日线抓取失败且无可用缓存")
 
     df = df[df["date"] >= pd.Timestamp(C.START_DATE)].copy()
     df = df.sort_values("date").drop_duplicates("date").set_index("date")
@@ -98,10 +154,19 @@ def fetch_index(refresh: bool = False, code: str | None = None) -> pd.DataFrame:
 # --------------------------------------------------------------------------- #
 # 2. 上交所 ETF 份额（逐日全量）
 # --------------------------------------------------------------------------- #
-def _fetch_sse_one(day: str) -> pd.DataFrame | None:
-    """抓取某一天上交所全部 ETF 份额。"""
-    for attempt in range(3):
+# 抓取失败的哨兵：与「该日确实无数据」区分开，失败日不能标记为已覆盖，
+# 否则一次限流就会把上千个交易日永久写成「已抓过」，数据再也补不回来。
+_FAIL = object()
+
+
+def _fetch_sse_one(day: str):
+    """抓取某一天上交所全部 ETF 份额。
+
+    返回：DataFrame（有数据）/ None（该日无数据）/ _FAIL（请求失败，需重试）
+    """
+    for attempt in range(C.RETRY_TIMES):
         try:
+            _polite()
             raw = ak.fund_etf_scale_sse(date=day)
             if raw is None or raw.empty:
                 return None
@@ -111,11 +176,12 @@ def _fetch_sse_one(day: str) -> pd.DataFrame | None:
             out["code"] = out["code"].astype(str).str.zfill(6)
             out["shares"] = pd.to_numeric(out["shares"], errors="coerce")
             return out.dropna(subset=["shares"])
-        except Exception:
-            if attempt == 2:
-                return None
-            time.sleep(0.6 * (attempt + 1))
-    return None
+        except Exception as e:                              # noqa: BLE001
+            if attempt == C.RETRY_TIMES - 1:
+                return _FAIL
+            # 限流时退避更久，别把失败当「无数据」
+            _backoff(attempt + (1 if _is_rate_limited(e) else 0))
+    return _FAIL
 
 
 def fetch_shares_sse(trading_days: pd.DatetimeIndex, refresh: bool = False) -> pd.DataFrame:
@@ -129,24 +195,40 @@ def fetch_shares_sse(trading_days: pd.DatetimeIndex, refresh: bool = False) -> p
         frames.append(cached)
 
     covered = set() if refresh else _load_covered("covered_sse.txt", cached)
+    # 首次从数据缓存迁移：把已覆盖日期落盘，避免每次运行都重新试探这些日期
+    if covered and not os.path.exists(_cache_path("covered_sse.txt")):
+        _save_covered("covered_sse.txt", sorted(covered))
     todo = [d for d in trading_days if d.normalize() not in covered]
     if todo:
-        print(f"[数据] 抓取上交所 ETF 份额：待补 {len(todo)} 个交易日（首次约 2~4 分钟）")
-        got = []
-        with ThreadPoolExecutor(max_workers=8) as ex:
+        print(f"[数据] 抓取上交所 ETF 份额：待补 {len(todo)} 个交易日")
+        got, done_days, failed = [], [], []
+        with ThreadPoolExecutor(max_workers=C.SSE_WORKERS) as ex:
             futs = {ex.submit(_fetch_sse_one, d.strftime("%Y%m%d")): d for d in todo}
             done = 0
             for fut in as_completed(futs):
                 done += 1
-                res = fut.result()
-                if res is not None:
-                    got.append(res)
+                d = futs[fut]
+                try:
+                    res = fut.result()
+                except Exception:                           # noqa: BLE001
+                    res = _FAIL
+                if res is _FAIL:
+                    failed.append(d)
+                else:
+                    done_days.append(d)
+                    if res is not None:
+                        got.append(res)
                 if done % 100 == 0 or done == len(todo):
                     print(f"       进度 {done}/{len(todo)}", flush=True)
         if got:
             frames.append(pd.concat(got, ignore_index=True))
-        # 无论当日是否返回数据，都记为"已尝试"，避免重复请求
-        _save_covered("covered_sse.txt", todo)
+        # 只把「成功返回」或「确认该日无数据」的日期记为已覆盖；
+        # 失败日期留给下一轮重试，避免限流时丢数据。
+        if done_days:
+            _save_covered("covered_sse.txt", done_days)
+        if failed:
+            print(f"[数据] {len(failed)} 个交易日抓取失败，已留待下次重试"
+                  f"（{failed[0]:%Y-%m-%d} … {failed[-1]:%Y-%m-%d}）")
 
     if not frames:
         return pd.DataFrame(columns=["date", "code", "shares"])
@@ -163,8 +245,9 @@ def fetch_shares_sse(trading_days: pd.DatetimeIndex, refresh: bool = False) -> p
 # --------------------------------------------------------------------------- #
 def _szse_range(a: pd.Timestamp, b: pd.Timestamp) -> pd.DataFrame | None:
     """抓取深交所某区间的 ETF 份额；返回 None 表示彻底失败（不标记覆盖，下次重试）。"""
-    for attempt in range(3):
+    for attempt in range(C.RETRY_TIMES):
         try:
+            _polite()
             raw = ak.fund_scale_daily_szse(
                 start_date=a.strftime("%Y%m%d"),
                 end_date=b.strftime("%Y%m%d"),
@@ -178,10 +261,10 @@ def _szse_range(a: pd.Timestamp, b: pd.Timestamp) -> pd.DataFrame | None:
             out["code"] = out["code"].astype(str).str.zfill(6)
             out["shares"] = pd.to_numeric(out["shares"], errors="coerce")
             return out.dropna(subset=["shares"])
-        except Exception:
-            if attempt == 2:
+        except Exception as e:                              # noqa: BLE001
+            if attempt == C.RETRY_TIMES - 1:
                 return None
-            time.sleep(1.0 * (attempt + 1))
+            _backoff(attempt + (1 if _is_rate_limited(e) else 0))
     return None
 
 
@@ -256,13 +339,15 @@ def fetch_nav(trading_days: pd.DatetimeIndex, refresh: bool = False) -> pd.DataF
 
     for code in C.ETF_POOL:
         sub = None if cached is None or cached.empty else cached[cached["code"] == code]
-        # 缓存已覆盖到最新交易日（容忍 5 个自然日）则跳过
-        if sub is not None and not sub.empty and sub["date"].max() >= last_day - pd.Timedelta(days=5):
+        # 缓存已覆盖到最新交易日（容忍 CACHE_STALE_DAYS 个自然日）则跳过
+        if (sub is not None and not sub.empty
+                and sub["date"].max() >= last_day - pd.Timedelta(days=C.CACHE_STALE_DAYS)):
             continue
         print(f"[数据] 抓取 {code} 单位净值 ...")
         ok = False
-        for attempt in range(3):
+        for attempt in range(C.RETRY_TIMES):
             try:
+                _polite()
                 raw = ak.fund_exchange_nav_hist_em(
                     fund=code,
                     start_date=C.START_DATE.replace("-", ""),
@@ -277,10 +362,10 @@ def fetch_nav(trading_days: pd.DatetimeIndex, refresh: bool = False) -> pd.DataF
                     frames.append(out.dropna(subset=["nav"]))
                     ok = True
                 break
-            except Exception as e:
-                if attempt == 2:
+            except Exception as e:                          # noqa: BLE001
+                if attempt == C.RETRY_TIMES - 1:
                     print(f"       {code} 净值抓取失败：{type(e).__name__}")
-                time.sleep(1.0)
+                _backoff(attempt + (1 if _is_rate_limited(e) else 0))
         if not ok:
             print(f"       {code} 无净值数据，将用收盘价兜底")
 
@@ -308,6 +393,7 @@ def fetch_close_fallback(codes, trading_days, refresh: bool = False) -> pd.DataF
             continue
         print(f"[数据] 抓取 {code} 收盘价（净值兜底）...")
         try:
+            _polite()
             raw = ak.fund_etf_hist_em(
                 symbol=code, period="daily",
                 start_date=C.START_DATE.replace("-", ""),
@@ -318,7 +404,7 @@ def fetch_close_fallback(codes, trading_days, refresh: bool = False) -> pd.DataF
             out["code"] = code
             out["close"] = pd.to_numeric(out["close"], errors="coerce")
             frames.append(out.dropna(subset=["close"]))
-        except Exception as e:
+        except Exception as e:                              # noqa: BLE001
             print(f"       {code} 收盘价抓取失败：{type(e).__name__}")
 
     if not frames:
@@ -335,17 +421,31 @@ def fetch_etf_qfq(code: str = "510300", refresh: bool = False) -> pd.DataFrame:
     """前复权日线（含分红再投资效果），返回 DatetimeIndex + [close]。"""
     name = f"etf_{code}_qfq.csv"
     df = None if refresh else _read_cache(name)
-    if df is None or df.empty:
+    if df is None or df.empty or _cache_stale(df):
         print(f"[数据] 抓取 {code} 前复权日线 ...")
-        raw = ak.fund_etf_hist_em(
-            symbol=code, period="daily",
-            start_date=C.START_DATE.replace("-", ""),
-            end_date=datetime.now().strftime("%Y%m%d"),
-            adjust="qfq",
-        )
-        df = raw.rename(columns={"日期": "date", "收盘": "close", "开盘": "open"})
-        df["date"] = pd.to_datetime(df["date"])
-        _write_cache(name, df)
+        for attempt in range(C.RETRY_TIMES):
+            try:
+                _polite()
+                raw = ak.fund_etf_hist_em(
+                    symbol=code, period="daily",
+                    start_date=C.START_DATE.replace("-", ""),
+                    end_date=datetime.now().strftime("%Y%m%d"),
+                    adjust="qfq",
+                )
+                new = raw.rename(columns={"日期": "date", "收盘": "close", "开盘": "open"})
+                new["date"] = pd.to_datetime(new["date"])
+                df = new
+                _write_cache(name, df)
+                break
+            except Exception as e:                          # noqa: BLE001
+                if attempt == C.RETRY_TIMES - 1:
+                    if df is None or df.empty:
+                        raise
+                    print(f"[数据] {code} 前复权刷新失败（{type(e).__name__}），沿用旧缓存")
+                else:
+                    _backoff(attempt + (1 if _is_rate_limited(e) else 0))
+        if df is None or df.empty:
+            raise RuntimeError(f"{code} 前复权日线抓取失败且无可用缓存")
 
     df = df[df["date"] >= pd.Timestamp(C.START_DATE)].copy()
     df = df.sort_values("date").drop_duplicates("date").set_index("date")

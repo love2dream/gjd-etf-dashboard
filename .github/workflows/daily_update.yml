@@ -21,7 +21,7 @@ concurrency:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 10
 
     steps:
       - name: 检出代码
@@ -39,16 +39,10 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      # cache/ 里是指数日线与逐日 ETF 份额长表（约 7 MB）。
-      # 复用上一轮缓存可以把首次 3~6 分钟的全量抓取降成十几秒的增量抓取，
-      # 也减少对交易所接口的重复请求。
-      - name: 恢复数据缓存
-        uses: actions/cache@v4
-        with:
-          path: cache
-          key: gjd-cache-${{ github.run_id }}
-          restore-keys: |
-            gjd-cache-
+      # cache/ 里是指数日线与逐日 ETF 份额长表（约 2.4 MB 文本），
+      # 已随仓库一起版本控制 —— 云端 checkout 下来就是一份完整底库，
+      # 每次只需补最近 1~3 个交易日，几秒完成，不会触发东财 push2 限流。
+      # （原先的 actions/cache 已去掉：git 本身就是持久化，且能追到历史版本。）
 
       - name: 生成看板（含微信推送）
         env:
@@ -68,8 +62,10 @@ jobs:
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # 只提交产物，不碰 cache/ 与密钥
-          git add index.html gjd_dashboard.html backtest.html backtest_report.json
+          # 提交产物 + 数据底库（cache/），不碰密钥。
+          # cache/ 入库是刻意的：它是增量抓取的起点，不回写的话
+          # 每次运行都等于冷启动全量回抓，必然被东财限流。
+          git add index.html gjd_dashboard.html backtest.html backtest_report.json cache/
 
           if git diff --cached --quiet; then
             echo "::notice::产物无变化（可能是非交易日或数据尚未更新），跳过提交"

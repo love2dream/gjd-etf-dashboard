@@ -16,3 +16,8 @@ gjd_dashboard.html linguist-generated=true
 index.html          linguist-generated=true
 backtest.html       linguist-generated=true
 backtest_report.json linguist-generated=true
+
+# 数据底库：由脚本增量重写，标记为生成，避免在 PR/commit 里刷屏
+cache/*.csv          linguist-generated=true
+cache/covered_*.txt  linguist-generated=true
+cache/last_push.json linguist-generated=true

@@ -16,8 +16,11 @@ python run.py --no-open       # 只生成 HTML
 python backtest.py            # 生成独立回测报告 backtest.html
 ```
 
-首次运行约 3~6 分钟（上交所份额接口是**按日查询**，约 1700 个交易日走 8 线程并发）；
+首次运行约 3~6 分钟（上交所份额接口是**按日查询**，约 1700 个交易日走 4 线程并发 + 请求间随机休眠）；
 之后走 `cache/` 增量，通常十几秒。
+
+> 仓库里**带着一份完整的 `cache/` 底库**（约 2.2 MB 文本），所以 clone 下来就是增量状态，
+> 不需要经历那次全量回抓。这也是云端不被东方财富 push2 限流的前提。
 
 产物：`gjd_dashboard.html`（自包含，双击即可离线打开）。
 
@@ -33,8 +36,9 @@ git remote add origin https://github.com/<用户名>/<仓库名>.git
 git push -u origin main
 ```
 
-`.gitignore` 已排除 `cache/`、`__pycache__/`、`.env`、`_check*.py`、`_shot.py`；
-`index.html` / `gjd_dashboard.html` / `backtest.html` 是产物，**需要入库**（Pages 靠它托管）。
+`.gitignore` 已排除 `__pycache__/`、`.env`、`_check*.py`、`_shot.py` 和 `cache/*.png`；
+`index.html` / `gjd_dashboard.html` / `backtest.html` 是产物，**需要入库**（Pages 靠它托管）；
+`cache/` 下的数据文件（`*.csv`、`covered_*.txt`）**也要入库**，它是增量抓取的底库。
 
 ### 2. 配 Secret（微信推送）
 
@@ -66,9 +70,13 @@ git push -u origin main
 - **定时**：`cron: '5 1 * * 1-5'` —— UTC 01:05 = **北京时间 09:05，周一至周五**，
   此时 T+1 盘前份额已披露完，赶在 09:30 开盘前出信号
 - **手动**：Actions → 每日更新看板 → **Run workflow**
-- **流程**：装依赖 → `python run.py --no-open` → `python backtest.py` → 产物有变化才 `git commit && git push`
+- **流程**：装依赖 → `python run.py --no-open` → `python backtest.py` → 产物与 `cache/` 有变化才 `git commit && git push`
 - **权限**：`permissions: contents: write`（自动提交需要）
-- **缓存**：`actions/cache` 持久化 `cache/`，把全量抓取降成增量，避免每次跑 3~6 分钟
+- **缓存策略**：`cache/` 直接走 git（不再用 `actions/cache`）。checkout 下来就是完整底库，
+  每次只补最近 1~3 个交易日，**十几秒完成**，不会冷启动全量回抓而触发东财限流
+- **限流保护**：每次外部请求前随机休眠 0.3~0.8s，上交所并发降到 4 线程，失败按 1.2/2.4/4.8s 指数退避重试；
+  抓取失败的日期**不会**被写成「已覆盖」，下次自动重试
+- **超时**：`timeout-minutes: 10`，异常时不会一直挂着占额度
 - **无变化**（周末/节假日/数据未更新）自动跳过提交，不会产生空 commit
 
 ## 文件结构
