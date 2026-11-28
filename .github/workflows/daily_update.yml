@@ -1,0 +1,92 @@
+name: 每日更新看板
+
+# 每个交易日（周一至周五）北京时间 09:05 自动运行。
+# UTC 01:05 = 北京时间 09:05：此时上交所/深交所 T+1 盘前 ETF 份额数据已披露完毕，
+# 正好赶在 09:30 开盘前把最新信号推到微信并更新网页。
+# 也可以在仓库 Actions 页面点 "Run workflow" 手动触发一次。
+on:
+  schedule:
+    - cron: '5 1 * * 1-5'
+  workflow_dispatch:
+
+# 自动提交 HTML 需要写权限
+permissions:
+  contents: write
+
+# 同一时间只跑一个实例，避免两次提交互相打架
+concurrency:
+  group: daily-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: requirements.txt
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      # cache/ 里是指数日线与逐日 ETF 份额长表（约 7 MB）。
+      # 复用上一轮缓存可以把首次 3~6 分钟的全量抓取降成十几秒的增量抓取，
+      # 也减少对交易所接口的重复请求。
+      - name: 恢复数据缓存
+        uses: actions/cache@v4
+        with:
+          path: cache
+          key: gjd-cache-${{ github.run_id }}
+          restore-keys: |
+            gjd-cache-
+
+      - name: 生成看板（含微信推送）
+        env:
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}
+          TZ: Asia/Shanghai
+        run: python run.py --no-open
+
+      - name: 生成回测报告
+        env:
+          TZ: Asia/Shanghai
+        run: python backtest.py
+
+      - name: 提交并推送更新
+        run: |
+          set -e
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # 只提交产物，不碰 cache/ 与密钥
+          git add index.html gjd_dashboard.html backtest.html backtest_report.json
+
+          if git diff --cached --quiet; then
+            echo "::notice::产物无变化（可能是非交易日或数据尚未更新），跳过提交"
+            exit 0
+          fi
+
+          git commit -m "chore: 自动更新看板 $(TZ=Asia/Shanghai date +'%Y-%m-%d')"
+          git push
+
+      - name: 汇总
+        if: always()
+        run: |
+          echo "### 产物状态" >> $GITHUB_STEP_SUMMARY
+          for f in index.html gjd_dashboard.html backtest.html; do
+            if [ -f "$f" ]; then
+              printf -- "- \`%s\` %.1f MB\n" "$f" "$(du -m "$f" | cut -f1)" >> $GITHUB_STEP_SUMMARY
+            else
+              printf -- "- \`%s\` 未生成\n" "$f" >> $GITHUB_STEP_SUMMARY
+            fi
+          done

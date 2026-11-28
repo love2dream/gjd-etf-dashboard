@@ -1,0 +1,18 @@
+# 统一按 LF 存储与检出。
+# Windows 本地生成 HTML 时是 CRLF、GitHub Actions（Linux）生成的是 LF，
+# 不统一的话每次本地跑完再提交都会产生「整文件重写」的假 diff。
+* text=auto eol=lf
+
+# 图片等二进制不要做换行转换
+*.jpg binary
+*.jpeg binary
+*.png binary
+*.gif binary
+*.ico binary
+*.zip binary
+
+# 生成物：标记为生成，折叠 diff 噪声
+gjd_dashboard.html linguist-generated=true
+index.html          linguist-generated=true
+backtest.html       linguist-generated=true
+backtest_report.json linguist-generated=true

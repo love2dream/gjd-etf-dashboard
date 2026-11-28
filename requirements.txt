@@ -1,0 +1,18 @@
+# ============================================================
+# 运行 run.py / backtest.py 所需的依赖
+#
+# 只列「直接 import」的包，间接依赖（requests / beautifulsoup4 /
+# lxml / openpyxl / tqdm / jsonpath 等）交给 akshare 自己解析，
+# 避免手写版本号与它的声明打架导致安装失败。
+#
+# 版本下限为本项目实测通过的版本，不设上限，方便 GitHub Actions
+# 直接取最新兼容版本；如遇 AKShare 接口变更，可临时收紧为 ==。
+#
+# 开发期自检脚本（_check.py / _shot.py）依赖的 playwright 不在此列，
+# 那些脚本已被 .gitignore 排除，不参与生产流程。
+# ============================================================
+
+akshare>=1.20.0
+pandas>=2.0
+numpy>=1.24
+plotly>=5.18

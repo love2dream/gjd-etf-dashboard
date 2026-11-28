@@ -1,0 +1,757 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>国家队宽基ETF资金流背离</title>
+<script>__PLOTLY__</script>
+<style>
+  :root{
+    --paper:#ffffff;
+    --canvas:#f1f4f6;
+    --ink:#131a21;
+    --ink-2:#55616e;
+    --ink-3:#8b96a2;
+    --rule:#e2e8ed;
+    --rule-2:#eef2f5;
+    --accent:#1f3b73;
+    --accent-soft:#eaeff7;
+
+    --buy1:#8fcca8; --buy2:#24875a; --buy3:#125e3c;
+    --sell1:#efa9a0; --sell2:#d9483b; --sell3:#a81e13;
+    --cancel1:#c9cfd6; --cancel2:#9aa3ac; --cancel3:#6c757e;
+
+    --sans:"PingFang SC","Microsoft YaHei","Hiragino Sans GB","Source Han Sans SC",
+           "Noto Sans SC",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+    --serif:"Source Han Serif SC","Noto Serif SC","Songti SC","STSong","SimSun",serif;
+  }
+  *,*::before,*::after{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0; background:var(--canvas); color:var(--ink);
+    font-family:var(--sans); font-size:13px; line-height:1.62;
+    font-variant-numeric:tabular-nums;
+    -webkit-font-smoothing:antialiased; -moz-osx-font-smoothing:grayscale;
+  }
+  .sheet{max-width:1360px; margin:0 auto; padding:22px 26px 44px}
+
+  /* ---------- 今日最新信号客观状态栏 ---------- */
+  .status-strip{
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+    gap:10px 18px;
+    background:var(--paper); border:1px solid var(--rule); border-left:3px solid var(--accent);
+    border-radius:8px; padding:10px 14px; margin-bottom:14px;
+    box-shadow:0 1px 2px rgba(19,26,33,.035);
+  }
+  .status-left{display:flex; align-items:center; gap:10px; flex-wrap:wrap}
+  .status-tag{
+    font-size:11px; font-weight:600; color:var(--accent);
+    background:var(--accent-soft); padding:3px 8px; border-radius:4px;
+    letter-spacing:.02em; white-space:nowrap;
+  }
+  .status-main{
+    display:inline-flex; align-items:center; gap:7px;
+    font-size:13px; font-weight:600; color:var(--ink);
+  }
+  .status-dot{
+    width:7px; height:7px; border-radius:50%; background:var(--ink-3); flex:0 0 auto;
+  }
+  .status-meta{
+    display:flex; flex-wrap:wrap; align-items:center; gap:6px 14px;
+    font-size:12px; color:var(--ink-2);
+  }
+  .status-meta b{color:var(--ink); font-weight:600}
+  .status-sep{color:var(--rule); user-select:none}
+
+  /* ---------- 报头 ---------- */
+  .masthead{
+    display:flex; align-items:flex-start; justify-content:space-between;
+    gap:24px; flex-wrap:wrap; padding:2px 0 16px;
+  }
+  .masthead h1{
+    font-family:var(--serif); font-size:25px; font-weight:600; letter-spacing:.01em;
+    margin:0 0 6px; line-height:1.3;
+  }
+  .lede{
+    margin:0; max-width:768px; font-size:12.5px; line-height:1.78; color:var(--ink-2);
+  }
+  .lede span{display:block}
+  .asof{
+    display:flex; align-items:center; gap:8px; font-size:11.5px; color:var(--ink-3);
+    white-space:nowrap; padding-top:6px;
+  }
+  .asof b{color:var(--ink-2); font-weight:600}
+  .live{width:6px; height:6px; border-radius:50%; background:var(--accent); display:inline-block}
+
+  /* ---------- 参数面板 ---------- */
+  .toolbar{
+    display:flex; flex-wrap:wrap; align-items:flex-end; gap:11px 11px;
+    background:var(--paper); border:1px solid var(--rule); border-radius:10px;
+    padding:12px 14px; margin-top:2px;
+    box-shadow:0 1px 2px rgba(19,26,33,.035);
+  }
+  .toolbar-tag{
+    font-family:var(--serif); font-size:13px; color:var(--ink-2); line-height:1;
+    align-self:stretch; display:flex; align-items:center;
+    padding-right:12px; margin-right:1px; border-right:1px solid var(--rule);
+  }
+  .field{display:flex; flex-direction:column; gap:5px; min-width:98px}
+  .field>span{font-size:11px; color:var(--ink-3); line-height:1}
+  select{
+    appearance:none; -webkit-appearance:none;
+    height:32px; padding:0 23px 0 8px; border:1px solid var(--rule); border-radius:6px;
+    background:#fff url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='9' height='6' viewBox='0 0 9 6'%3E%3Cpath d='M1 1l3.5 3.5L8 1' fill='none' stroke='%238b96a2' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 8px center;
+    font-family:inherit; font-size:12px; color:var(--ink); cursor:pointer;
+    transition:border-color .15s ease;
+  }
+  select:hover{border-color:#c9d2db}
+  select:focus{outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft)}
+  .ghost{
+    height:32px; padding:0 13px; margin-left:auto; flex:0 0 auto;
+    border:1px solid var(--rule); border-radius:6px; background:#fff;
+    font-family:inherit; font-size:12px; color:var(--ink-2); cursor:pointer;
+    transition:border-color .15s ease, color .15s ease;
+  }
+  .ghost:hover{border-color:var(--ink-3); color:var(--ink)}
+  .ghost:focus{outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft)}
+
+  /* ---------- 图表面板 ---------- */
+  .panel{
+    background:var(--paper); border:1px solid var(--rule); border-radius:10px;
+    padding:15px 18px 12px; margin-top:16px;
+    box-shadow:0 1px 2px rgba(19,26,33,.035);
+  }
+  .panel-head{
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+    gap:8px 20px; padding-bottom:11px; border-bottom:1px solid var(--rule-2);
+  }
+  .panel-head h2{
+    font-family:var(--serif); font-size:15px; font-weight:600; margin:0; letter-spacing:.01em;
+  }
+
+  /* ---------- 快捷时间区间胶囊 ---------- */
+  .pills{
+    display:inline-flex; align-items:center; gap:2px; margin-left:auto;
+    background:#f2f5f8; border:1px solid var(--rule); border-radius:999px; padding:3px;
+  }
+  .pill{
+    appearance:none; -webkit-appearance:none; border:none; background:transparent;
+    font-family:inherit; font-size:11.5px; font-weight:500; line-height:1;
+    color:var(--ink-2); padding:6px 13px; border-radius:999px; cursor:pointer;
+    white-space:nowrap; transition:background .15s ease, color .15s ease, box-shadow .15s ease;
+  }
+  .pill:hover{color:var(--ink); background:#e7edf3}
+  .pill.on{background:var(--accent); color:#fff; font-weight:600;
+           box-shadow:0 1px 3px rgba(31,59,115,.28)}
+  .pill.on:hover{background:var(--accent); color:#fff}
+  .pill:focus-visible{outline:none; box-shadow:0 0 0 3px var(--accent-soft)}
+
+  .legend{display:flex; flex-wrap:wrap; align-items:center; gap:6px 15px;
+          flex:1 0 100%; margin-left:0}
+  .lg{display:inline-flex; align-items:center; gap:5px; white-space:nowrap;
+      font-size:12px; color:var(--ink-2); line-height:1}
+  .lg .g{font-size:10px; line-height:1}
+  .lg .n{color:var(--ink-3); font-size:11.5px; min-width:1.2em; text-align:right}
+  /* 图例里的 B/S 圆形徽章（与图上标记同色同形） */
+  .lg .bgd{
+    display:inline-flex; align-items:center; justify-content:center;
+    width:15px; height:15px; border-radius:50%; flex:0 0 auto;
+    font-family:var(--sans); font-weight:700; line-height:1; letter-spacing:-.02em;
+  }
+  .lg .x{font-size:10px; line-height:1}
+  #chart{width:100%; height:clamp(400px, 54vh, 600px); margin-top:4px}
+  .hint{
+    margin:6px 0 0; padding-top:9px; border-top:1px solid var(--rule-2);
+    font-size:11.5px; line-height:1.7; color:var(--ink-3);
+  }
+
+  /* ---------- 页脚 ---------- */
+  .foot{
+    display:flex; flex-wrap:wrap; gap:6px 24px; justify-content:space-between;
+    margin-top:22px; padding-top:14px; border-top:1px solid var(--rule);
+    font-size:11px; line-height:1.7; color:var(--ink-3);
+  }
+
+  @media (max-width:860px){
+    .sheet{padding:16px 14px 32px}
+    .masthead h1{font-size:21px}
+    .toolbar-tag{border-right:none; padding-right:0; margin-right:0; width:100%}
+    .field{flex:1 1 44%; min-width:0}
+    .ghost{margin-left:0; width:100%}
+    .legend{margin-left:0}
+    /* 窄屏换行后竖线容易落在行尾，改用间隙分隔 */
+    .status-sep{display:none}
+    .status-meta{gap:4px 12px}
+  }
+  @media (prefers-reduced-motion:reduce){
+    *{animation:none !important; transition:none !important}
+  }
+</style>
+</head>
+<body>
+<div class="sheet">
+
+  <section class="status-strip" id="latest-status" aria-label="最新信号状态">
+    <div class="status-left">
+      <span class="status-tag">指标状态</span>
+      <span class="status-main" id="st-badge"><span class="status-dot"></span>正在读取…</span>
+    </div>
+    <div class="status-meta" id="st-meta"></div>
+  </section>
+
+  <header class="masthead">
+    <div>
+      <h1>国家队宽基ETF资金流背离</h1>
+      <p class="lede">
+        <span>用 10 只头部宽基 ETF 的每日份额变化还原「国家队」通道资金，再与指数涨跌做滚动分位背离。</span>
+        <span>份额为 T+1 盘前披露，资金流与涨跌同步平移一个交易日，全流程不含未来函数。</span>
+      </p>
+    </div>
+    <div class="asof"><span class="live"></span>数据截至 <b id="asof">—</b></div>
+  </header>
+
+  <section class="toolbar" aria-label="图表参数">
+    <span class="toolbar-tag">参数</span>
+
+    <label class="field"><span>口径</span>
+      <select id="caliber">
+        <option value="spread">背离口径</option>
+        <option value="flow">净流入口径</option>
+      </select>
+    </label>
+
+    <label class="field"><span>周期</span>
+      <select id="period">
+        <option value="p5_25">滚动5D 2.5%</option>
+        <option value="p3_25">滚动3D 2.5%</option>
+        <option value="p5_50">滚动5D 5%</option>
+        <option value="p10_25">滚动10D 2.5%</option>
+      </select>
+    </label>
+
+    <label class="field"><span>标的</span>
+      <select id="target">
+        <option value="sh000001">上证指数</option>
+        <option value="sh000300">沪深300</option>
+        <option value="sh000688">科创50</option>
+      </select>
+    </label>
+
+    <label class="field"><span>密度回看</span>
+      <select id="density">
+        <option value="5">近5交易日</option>
+        <option value="3">近3交易日</option>
+        <option value="10">近10交易日</option>
+      </select>
+    </label>
+
+    <label class="field"><span>事件卖出过滤</span>
+      <select id="filter">
+        <option value="ret150">上证150日收益为正</option>
+        <option value="none">无过滤（显示全部卖出）</option>
+      </select>
+    </label>
+
+    <label class="field"><span>计数方式</span>
+      <select id="count">
+        <option value="cluster">每簇各等级首次达到</option>
+        <option value="all">全部触发点</option>
+      </select>
+    </label>
+
+    <label class="field"><span>图与明细年份</span>
+      <select id="year">
+        <option value="all">全部</option>
+      </select>
+    </label>
+
+    <button id="reset" class="ghost" type="button">恢复图表范围</button>
+  </section>
+
+  <section class="panel" aria-label="信号图">
+    <div class="panel-head">
+      <h2>信号地图</h2>
+      <div class="pills" id="ranges" role="group" aria-label="时间区间">
+        <button class="pill" type="button" data-range="y1">近1年</button>
+        <button class="pill" type="button" data-range="y3">近3年</button>
+        <button class="pill" type="button" data-range="y5">近5年</button>
+        <button class="pill" type="button" data-range="all">全期</button>
+      </div>
+      <div class="legend" id="legend"></div>
+    </div>
+    <div id="chart"></div>
+    <p class="hint" id="hint"></p>
+  </section>
+<script>
+const DATA = __PAYLOAD__;
+
+const COLORS = {
+  cancel: {1:'#9aa3ac', 2:'#6c757e', 3:'#4b5563'}
+};
+
+/* ---------- 三级 B/S 徽章：圆底 + 居中文字（美股惯例：绿买红卖） ---------- */
+const BADGE = {
+  buy: {
+    1: {bg:'#8fcca8', fg:'#0f3d28', edge:null,      size:16, fs:8.5, lab:'B',  bar:'#6cb98d'},
+    2: {bg:'#24875a', fg:'#ffffff', edge:'#ffffff', size:21, fs:10,  lab:'B',  bar:'#24875a'},
+    3: {bg:'#125e3c', fg:'#facc15', edge:'#facc15', size:26, fs:11,  lab:'B+', bar:'#125e3c'}
+  },
+  sell: {
+    1: {bg:'#efa9a0', fg:'#5c140c', edge:null,      size:16, fs:8.5, lab:'S',  bar:'#e0897c'},
+    2: {bg:'#d9483b', fg:'#ffffff', edge:'#ffffff', size:21, fs:10,  lab:'S',  bar:'#d9483b'},
+    3: {bg:'#a81e13', fg:'#facc15', edge:'#facc15', size:26, fs:11,  lab:'S+', bar:'#a81e13'}
+  }
+};
+const EDGE_W = {1:0, 2:1.5, 3:2.5};     // 徽章描边宽度（px）
+
+const INK   = '#131a21';
+const INK2  = '#55616e';
+const INK3  = '#8b96a2';
+const RULE  = '#e2e8ed';
+const GRID  = '#eef2f5';
+const ACCENT= '#1f3b73';
+const UP    = '#10b981';   // 阳线（涨）绿
+const DOWN  = '#ef4444';   // 阴线（跌）红
+const FONT  = '"PingFang SC","Microsoft YaHei","Hiragino Sans GB",-apple-system,sans-serif';
+
+const state = {
+  caliber:'spread', period:'p5_25', target:'sh000001',
+  density:5, filter:'ret150', count:'cluster',
+  year:'all', range:'all'
+};
+
+const CAL_TXT = {spread:'背离口径', flow:'净流入口径'};
+const FILTER_TXT = {ret150:'仅保留 150 日收益为正的卖出', none:'不做卖出过滤'};
+const COUNT_TXT = {cluster:'每簇各等级首次达到', all:'全部触发点'};
+const PERIOD_TXT = {p5_25:'滚动5D 2.5%', p3_25:'滚动3D 2.5%', p5_50:'滚动5D 5%', p10_25:'滚动10D 2.5%'};
+const TARGET_TXT = {sh000001:'上证指数', sh000300:'沪深300', sh000688:'科创50'};
+const RANGE_TXT = {all:'全期', y5:'近5年', y3:'近3年', y1:'近1年'};
+
+const CATS = [
+  {k:'buy',    g:1, name:'买入·弱'},
+  {k:'buy',    g:2, name:'买入·强'},
+  {k:'buy',    g:3, name:'买入·超强'},
+  {k:'sell',   g:1, name:'保留卖出·弱'},
+  {k:'sell',   g:2, name:'保留卖出·强'},
+  {k:'sell',   g:3, name:'保留卖出·超强'},
+  {k:'cancel', g:1, name:'取消卖出·弱'},
+  {k:'cancel', g:2, name:'取消卖出·强'},
+  {k:'cancel', g:3, name:'取消卖出·超强'}
+];
+
+/* ---------- 密度分级：窗口内同向原始触发次数 ---------- */
+function assignGrades(list, win){
+  const n = list.length;
+  for (let i=0;i<n;i++){
+    const d = list[i].d; let c = 0;
+    for (let j=i;j>=0;j--){
+      if (list[j].d >= d - win + 1) c++; else break;
+    }
+    list[i].g = c >= 3 ? 3 : (c === 2 ? 2 : 1);
+  }
+}
+
+/* ---------- 簇内去重：间隔 ≤3 个交易日视为同一簇，每个等级只留首次 ---------- */
+function dedupe(list){
+  const out = []; let last = null; let seen = new Set();
+  for (const m of list){
+    if (last === null || m.d - last > 3){ seen = new Set(); }
+    if (!seen.has(m.g)){ out.push(m); seen.add(m.g); }
+    last = m.d;
+  }
+  return out;
+}
+
+/* ---------- 当前组合下全部标记 ---------- */
+function computeMarkers(){
+  const sig = DATA.signals[state.caliber][state.period][state.target];
+  const win = +state.density;
+
+  const buys  = sig.buy.map(r => ({d:r[0], pr:r[1], dv:r[2], q:r[3], amt:r[4]}));
+  const sells = sig.sell.map(r => ({d:r[0], pr:r[1], dv:r[2], q:r[3], r150:r[4], amt:r[5]}));
+
+  assignGrades(buys, win);
+  assignGrades(sells, win);
+
+  let keep, cancel;
+  if (state.filter === 'ret150'){
+    keep   = sells.filter(m => m.r150 !== null && m.r150 > 0);
+    cancel = sells.filter(m => !(m.r150 !== null && m.r150 > 0));
+  } else {
+    keep = sells.slice(); cancel = [];
+  }
+
+  const finish = (list) => state.count === 'all' ? list : dedupe(list);
+  return {
+    buy: finish(buys),
+    sell: finish(keep),
+    cancel: finish(cancel)
+  };
+}
+
+/* ---------- 年份过滤 ---------- */
+function yearOf(d){ return DATA.dates[d].slice(0,4); }
+function inScope(m){ return state.year === 'all' || yearOf(m.d) === state.year; }
+
+/* ---------- 渲染 ---------- */
+function render(){
+  const mk = computeMarkers();
+  const close = DATA.close[state.target];
+  const ohlc = DATA.ohlc[state.target];
+
+  const traces = [{
+    x: DATA.dates,
+    open: ohlc.open, high: ohlc.high, low: ohlc.low, close: close,
+    type: 'candlestick',
+    name: TARGET_TXT[state.target],
+    increasing: {line:{color:UP, width:1}, fillcolor:UP},
+    decreasing: {line:{color:DOWN, width:1}, fillcolor:DOWN},
+    whiskerwidth: 0,
+    hoverlabel:{bgcolor:'#fff', bordercolor:RULE, font:{color:INK, size:12, family:FONT}},
+    hovertemplate:
+      '<b>%{x|%Y-%m-%d}</b><br>' +
+      '开 %{open:.2f}　高 %{high:.2f}<br>' +
+      '低 %{low:.2f}　收 %{close:.2f}' +
+      '<extra></extra>'
+  }];
+
+  CATS.forEach(c => {
+    const list = mk[c.k].filter(m => m.g === c.g && inScope(m));
+    if (!list.length) return;
+
+    /* 买入锚在当日最低价下方 0.8%，卖出锚在当日最高价上方 0.8%，避开蜡烛实体 */
+    const y = list.map(m => {
+      const lo = ohlc.low[m.d], hi = ohlc.high[m.d];
+      if (c.k === 'buy')  return (lo !== null ? lo : close[m.d]) * 0.992;
+      if (c.k === 'sell') return (hi !== null ? hi : close[m.d]) * 1.008;
+      return (hi !== null ? hi : close[m.d]) * 1.004;      // 取消卖出：贴着高点但不与 S 重叠
+    });
+
+    const cd = list.map(m => [
+      DATA.dates[m.d], base2(close[m.d]), fmtPct(m.pr), fmtPct(m.dv),
+      fmtPct(m.q), m.amt === null ? '—' : (m.amt > 0 ? '+' : '') + m.amt.toFixed(1) + ' 亿',
+      m.r150 === undefined ? '—' : fmtPct(m.r150)
+    ]);
+
+    const b = c.k === 'cancel' ? null : BADGE[c.k][c.g];
+    const trace = {
+      x: list.map(m => DATA.dates[m.d]), y: y, type:'scatter',
+      name: c.name,
+      customdata: cd,
+      cliponaxis: false,
+      hovertemplate:
+        '<b>%{customdata[0]}</b>　' + c.name +
+        '<br>指数 %{customdata[1]}　昨日涨跌 %{customdata[2]}' +
+        '<br>背离度 %{customdata[3]}　阈值 %{customdata[4]}' +
+        '<br>当日净额 %{customdata[5]}　150日收益 %{customdata[6]}' +
+        '<extra></extra>',
+      hoverlabel:{bgcolor:'#fff', bordercolor:RULE, font:{color:INK, size:12, family:FONT}}
+    };
+
+    if (b){
+      trace.mode = 'markers+text';
+      trace.text = list.map(() => b.lab);
+      trace.textposition = 'middle center';
+      trace.textfont = {size:b.fs, color:b.fg, family:FONT};
+      trace.marker = {
+        symbol: 'circle', size: b.size, color: b.bg,
+        line: b.edge ? {width: EDGE_W[c.g], color: b.edge} : {width: 0}
+      };
+    } else {
+      trace.mode = 'markers';
+      trace.marker = {
+        symbol: 'x', size: 9 + c.g,
+        color: COLORS.cancel[c.g],
+        line: {width: 1.2, color: '#ffffff'}
+      };
+    }
+    traces.push(trace);
+  });
+
+  Plotly.react('chart', traces, layout(),
+    {displayModeBar:'hover', displaylogo:false, scrollZoom:true, responsive:true,
+     doubleClick:false});
+  renderLatestStatus(mk);
+  renderLegend(mk);
+  renderHint();
+}
+
+/* 双击：回到当前胶囊 / 年份所对应的区间（而非 Plotly 默认的全历史 autorange） */
+function bindDoubleClick(){
+  const el = document.getElementById('chart');
+  if (!el || el.dataset.dbl === '1') return;
+  el.dataset.dbl = '1';
+  el.on('plotly_doubleclick', () => {
+    const [x0, x1] = xRange();
+    const yr = yRange(x0, x1);
+    Plotly.relayout('chart', {'xaxis.range': [x0, x1], 'yaxis.range': yr || undefined});
+  });
+}
+
+function base2(v){ return v === null ? '—' : v.toFixed(2); }
+function fmtPct(v){
+  if (v === null || v === undefined) return '—';
+  return (v > 0 ? '+' : '') + v.toFixed(2) + '%';
+}
+
+/* 该标的第一个有数据的交易日（科创50 等晚上市标的左侧不留空白） */
+function firstValid(code){
+  const c = DATA.close[code];
+  for (let i = 0; i < c.length; i++) if (c[i] !== null) return DATA.dates[i];
+  return DATA.dates[0];
+}
+
+/* 减去 n 个自然年，保留 -MM-DD，得到真正的「近 N 年」窗口 */
+function minusYears(iso, n){
+  return (+iso.slice(0, 4) - n) + iso.slice(4);
+}
+
+function xRange(){
+  const last = DATA.dates[DATA.dates.length - 1];
+  if (state.year !== 'all') return [state.year + '-01-01', state.year + '-12-31'];
+  const first = firstValid(state.target);
+  if (state.range === 'all') return [first, last];
+  const from = minusYears(last, +state.range.slice(1));
+  return [from < first ? first : from, last];
+}
+
+/* 可视区间内的价格极值，用于 Y 轴自适应（避免缩放后上方留白） */
+function yRange(x0, x1){
+  const hi = DATA.ohlc[state.target].high;
+  const lo = DATA.ohlc[state.target].low;
+  let mn = Infinity, mx = -Infinity;
+  for (let i = 0; i < DATA.dates.length; i++){
+    const d = DATA.dates[i];
+    if (d < x0 || d > x1) continue;
+    const h = hi[i], l = lo[i];
+    if (h === null || l === null) continue;
+    if (l < mn) mn = l;
+    if (h > mx) mx = h;
+  }
+  if (!isFinite(mn)) return null;
+  const pad = (mx - mn) * 0.08 || 40;
+  return [mn - pad, mx + pad];
+}
+
+function layout(){
+  const [x0, x1] = xRange();
+  const spanDays = (new Date(x1) - new Date(x0)) / 86400000;
+  const yearly = spanDays > 700;
+  const yr = yRange(x0, x1);
+  return {
+    margin:{l:46, r:14, t:8, b:30},
+    paper_bgcolor:'#fff', plot_bgcolor:'#fff',
+    font:{family:FONT, size:11, color:INK3},
+    showlegend:false,
+    dragmode:'pan',            /* 左键拖拽 = 左右平移，滚轮缩放；不再是框选放大 */
+    annotations: yr ? [] : [{
+      text:'该区间无行情数据（标的尚未上市）', xref:'paper', yref:'paper',
+      x:0.5, y:0.5, showarrow:false, font:{size:12, color:INK3, family:FONT}
+    }],
+    hovermode:'closest',
+    hoverdistance:14,
+    xaxis:{
+      type:'date', range:[x0, x1], showgrid:false, zeroline:false,
+      showline:true, linecolor:RULE, ticks:'', tickfont:{size:11, color:INK3},
+      tickformat: yearly ? '%Y' : '%Y-%m', dtick: yearly ? 'M12' : 'M3',
+      tick0: yearly ? x0 : undefined,   /* 以区间起点为刻度原点，保证首个年份标签不被裁掉 */
+      rangebreaks:[{bounds:['sat','mon']}],
+      rangeslider:{visible:false}      /* 蜡烛图默认会带底部预览条，这里关掉 */
+    },
+    yaxis:{
+      showgrid:true, gridcolor:GRID, zeroline:false, showline:false,
+      tickfont:{size:11, color:INK3}, ticks:'', nticks:10, tickformat:'.0f',
+      range: yr || undefined
+    }
+  };
+}
+
+/* ---------- 图例徽章：与图上的 B/S 圆底一致（等比缩小） ---------- */
+function lgBadge(k, g){
+  const b = BADGE[k][g];
+  const w = EDGE_W[g];
+  const ring = b.edge ? 'box-shadow:0 0 0 ' + w + 'px ' + b.edge + ';' : '';
+  const fs = g === 3 ? 7.5 : 8.5;
+  return '<span class="bgd" style="background:' + b.bg + ';color:' + b.fg + ';' +
+         ring + 'font-size:' + fs + 'px">' + b.lab + '</span>';
+}
+
+/* ---------- 图例：▮ 上证指数  (B) 买入·弱 23 …… ---------- */
+function renderLegend(mk){
+  const counts = {};
+  CATS.forEach(c => { counts[c.k + c.g] = mk[c.k].filter(m => m.g === c.g && inScope(m)).length; });
+
+  let html = '<span class="lg"><span class="g" style="color:' + UP + '">▮</span>' +
+             '<span class="g" style="color:' + DOWN + ';margin-left:-2px">▮</span>' +
+             TARGET_TXT[state.target] + '<span class="n" style="color:' + INK3 + '">日K</span></span>';
+  CATS.forEach(c => {
+    const mark = c.k === 'cancel'
+      ? '<span class="x" style="color:' + COLORS.cancel[c.g] + '">✕</span>'
+      : lgBadge(c.k, c.g);
+    html += '<span class="lg">' + mark + c.name +
+            '<span class="n">' + counts[c.k + c.g] + '</span></span>';
+  });
+  document.getElementById('legend').innerHTML = html;
+}
+
+/* ---------- 顶部指标状态栏（纯客观读数，不含任何持仓 / 成本 / 盈亏） ---------- */
+function maAt(arr, i, win){
+  if (i + 1 < win) return null;
+  let s = 0;
+  for (let k = i - win + 1; k <= i; k++){
+    if (arr[k] === null) return null;
+    s += arr[k];
+  }
+  return s / win;
+}
+
+function renderLatestStatus(mk){
+  const lastIdx = DATA.dates.length - 1;
+  const lastDate = DATA.dates[lastIdx];
+  const close = DATA.close[state.target];
+  const lastClose = close[lastIdx];
+  const prevClose = lastIdx > 0 ? close[lastIdx - 1] : null;
+  const dayChg = (lastClose !== null && prevClose !== null && prevClose !== 0)
+    ? ((lastClose - prevClose) / prevClose * 100) : null;
+
+  const gradeName = {1:'弱', 2:'强', 3:'超强'};
+  const todayHits = [];
+  mk.buy.filter(m => m.d === lastIdx).forEach(m => {
+    todayHits.push({type:'buy', g:m.g, label:'买入·' + gradeName[m.g], m});
+  });
+  mk.sell.filter(m => m.d === lastIdx).forEach(m => {
+    todayHits.push({type:'sell', g:m.g, label:'保留卖出·' + gradeName[m.g], m});
+  });
+  mk.cancel.filter(m => m.d === lastIdx).forEach(m => {
+    todayHits.push({type:'cancel', g:m.g, label:'取消卖出·' + gradeName[m.g] + '（150日收益≤0过滤）', m});
+  });
+
+  const badgeEl = document.getElementById('st-badge');
+  const metaEl  = document.getElementById('st-meta');
+  const stripEl = document.getElementById('latest-status');
+
+  // 查找最近一次有效触发（买入或保留卖出）作为客观历史锚点
+  const allValid = [
+    ...mk.buy.map(m => ({type:'buy', label:'买入·' + gradeName[m.g], m})),
+    ...mk.sell.map(m => ({type:'sell', label:'保留卖出·' + gradeName[m.g], m}))
+  ].sort((a, b) => b.m.d - a.m.d);
+  const recent = allValid.length ? allValid[0] : null;
+
+  let parts = [
+    '<span>日期 <b>' + lastDate + '</b></span>',
+    '<span class="status-sep">|</span>',
+    '<span>' + TARGET_TXT[state.target] + '收盘 <b>' + base2(lastClose) + '</b>' +
+      (dayChg !== null ? '（' + fmtPct(dayChg) + '）' : '') + '</span>'
+  ];
+
+  const ma20 = maAt(close, lastIdx, 20);
+  if (ma20 !== null){
+    parts.push('<span class="status-sep">|</span>');
+    parts.push('<span>MA20 <b>' + base2(ma20) + '</b>（' +
+               (lastClose > ma20 ? '收盘站上' : '收盘在下方') + '）</span>');
+  }
+
+  if (todayHits.length){
+    const h = todayHits[0];
+    if (h.type === 'buy' || h.type === 'sell'){
+      stripEl.style.borderLeftColor = BADGE[h.type][h.g].bar;
+      badgeEl.innerHTML = lgBadge(h.type, h.g) + '<span>今日触发：' + h.label + '</span>';
+    } else {
+      stripEl.style.borderLeftColor = COLORS.cancel[h.g];
+      badgeEl.innerHTML = '<span class="status-dot" style="background:' + COLORS.cancel[h.g] + '"></span><span>今日状态：' + h.label + '</span>';
+    }
+    const m = h.m;
+    parts.push('<span class="status-sep">|</span>');
+    parts.push('<span>背离度 <b>' + fmtPct(m.dv) + '</b>（阈值 ' + fmtPct(m.q) + '）</span>');
+    parts.push('<span class="status-sep">|</span>');
+    parts.push('<span>ETF净额 <b>' + (m.amt === null ? '—' : (m.amt > 0 ? '+' : '') + m.amt.toFixed(1) + ' 亿') + '</b></span>');
+  } else {
+    stripEl.style.borderLeftColor = 'var(--ink-3)';
+    badgeEl.innerHTML = '<span class="status-dot"></span><span>今日无新触发信号</span>';
+    if (recent){
+      const gap = lastIdx - recent.m.d;
+      parts.push('<span class="status-sep">|</span>');
+      parts.push('<span>最近信号：<b>' + DATA.dates[recent.m.d] + '</b> ' + recent.label + '（距今 ' + gap + ' 个交易日）</span>');
+    }
+  }
+
+  metaEl.innerHTML = parts.join('');
+}
+
+function renderHint(){
+  const span = state.year !== 'all'
+    ? state.year + ' 年'
+    : (RANGE_TXT[state.range] || '全期');
+  const t = '当前为' + CAL_TXT[state.caliber] + '，周期 ' + PERIOD_TXT[state.period] +
+            '，标的 ' + TARGET_TXT[state.target] + '，' + FILTER_TXT[state.filter] +
+            '，显示区间 ' + span +
+            '。徽章底色与尺寸表示密度等级（B 买入 / S 卖出），按「' + COUNT_TXT[state.count] + '」标注。' +
+            '图表默认左键拖拽平移、滚轮缩放，双击可回到当前区间。';
+  document.getElementById('hint').textContent = t;
+}
+
+/* ---------- 交互 ---------- */
+const YEARS = [...new Set(DATA.dates.map(d => d.slice(0,4)))];
+const yearSel = document.getElementById('year');
+YEARS.forEach(y => {
+  const o = document.createElement('option');
+  o.value = y; o.textContent = y; yearSel.appendChild(o);
+});
+
+function bind(id, key, cast){
+  document.getElementById(id).addEventListener('change', e => {
+    state[key] = cast ? cast(e.target.value) : e.target.value;
+    render();
+  });
+}
+bind('caliber','caliber'); bind('period','period'); bind('target','target');
+bind('density','density', Number); bind('filter','filter'); bind('count','count');
+
+/* ---------- 快捷区间胶囊 ⇄ 年份下拉：互斥联动 ---------- */
+const pillBox = document.getElementById('ranges');
+const pills = Array.prototype.slice.call(pillBox.querySelectorAll('.pill'));
+
+function syncPills(){
+  const on = state.year === 'all';
+  pills.forEach(p => p.classList.toggle('on', on && p.dataset.range === state.range));
+}
+
+pills.forEach(p => {
+  p.addEventListener('click', () => {
+    state.range = p.dataset.range;
+    state.year = 'all';                 // 点区间 -> 年份下拉重置为「全部」
+    yearSel.value = 'all';
+    syncPills();
+    render();
+  });
+});
+
+yearSel.addEventListener('change', e => {
+  state.year = e.target.value;
+  if (state.year !== 'all') state.range = 'all';   // 选具体年份 -> 取消区间高亮
+  syncPills();
+  render();
+});
+
+document.getElementById('reset').addEventListener('click', () => {
+  state.year = 'all'; state.range = 'all';
+  yearSel.value = 'all';
+  syncPills();
+  render();
+});
+
+document.getElementById('asof').textContent = DATA.dates[DATA.dates.length-1];
+
+syncPills();
+render();
+bindDoubleClick();
+</script>
+
+<footer class="foot">
+  <span>数据来源：上交所 / 深交所 基金份额 · AKShare 指数与 ETF 行情　｜　信号按 T+1 口径对齐，不含未来函数</span>
+  <span>仅供研究复盘，不构成投资建议</span>
+</footer>
+
+</div>
+</body>
+</html>

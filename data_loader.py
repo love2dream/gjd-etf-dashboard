@@ -1,0 +1,355 @@
+# -*- coding: utf-8 -*-
+"""
+数据层：从 AKShare 抓取指数、ETF 份额、ETF 单位净值，并做本地缓存。
+
+AKShare 版本敏感，接口在 1.20.x 有过更名/改参，这里做了兼容与降级：
+  * 指数日线: index_zh_daily_sina  （旧名 stock_zh_index_daily 已废弃）
+  * 上交所 ETF 份额: fund_etf_scale_sse(date=YYYYMMDD)   按日全量，逐日抓取 + 线程池
+  * 深交所 ETF 份额: fund_scale_daily_szse(start,end,symbol="ETF")  区间查询，单次 <= 6 个月
+  * ETF 单位净值: fund_exchange_nav_hist_em(fund, start, end)
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import date, datetime
+
+import akshare as ak
+import pandas as pd
+
+import config as C
+
+
+# --------------------------------------------------------------------------- #
+# 缓存工具
+# --------------------------------------------------------------------------- #
+def _cache_path(name: str) -> str:
+    os.makedirs(C.CACHE_DIR, exist_ok=True)
+    return os.path.join(C.CACHE_DIR, name)
+
+
+def _read_cache(name: str, parse_dates: tuple = ("date",)) -> pd.DataFrame | None:
+    path = _cache_path(name)
+    if not os.path.exists(path):
+        return None
+    try:
+        df = pd.read_csv(path, dtype={"code": str})
+        for col in parse_dates:
+            if col in df.columns:
+                df[col] = pd.to_datetime(df[col])
+        return df
+    except Exception:
+        return None
+
+
+def _write_cache(name: str, df: pd.DataFrame) -> None:
+    df.to_csv(_cache_path(name), index=False, encoding="utf-8-sig")
+
+
+# ---- 已抓取日期标记：避免对"交易所当日无数据"的日期反复请求 ----
+def _load_covered(fname: str, data_df: pd.DataFrame | None = None) -> set:
+    path = _cache_path(fname)
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            return {pd.Timestamp(x.strip()) for x in f if x.strip()}
+    # 首次迁移：用已有数据缓存中的日期回填
+    if data_df is not None and not data_df.empty:
+        return set(data_df["date"].dt.normalize())
+    return set()
+
+
+def _save_covered(fname: str, dates) -> None:
+    path = _cache_path(fname)
+    old = _load_covered(fname)
+    all_d = sorted(old | {pd.Timestamp(d).normalize() for d in dates})
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(d.strftime("%Y-%m-%d") for d in all_d))
+
+
+
+# --------------------------------------------------------------------------- #
+# 1. 指数
+# --------------------------------------------------------------------------- #
+def fetch_index(refresh: bool = False, code: str | None = None) -> pd.DataFrame:
+    """指数日线，返回 DatetimeIndex + [open, high, low, close, volume]。"""
+    code = code or C.INDEX_CODE
+    name = f"index_{code}.csv"
+    df = None if refresh else _read_cache(name)
+
+    if df is None or df.empty:
+        print(f"[数据] 抓取 {C.INDEX_CODES.get(code, code)} 日线 ...")
+        try:
+            raw = ak.index_zh_daily_sina(symbol=code)
+        except Exception:                                   # 兼容旧版 AKShare
+            raw = ak.stock_zh_index_daily(symbol=code)
+        df = raw.rename(columns={"date": "date"})
+        df["date"] = pd.to_datetime(df["date"])
+        _write_cache(name, df)
+
+    df = df[df["date"] >= pd.Timestamp(C.START_DATE)].copy()
+    df = df.sort_values("date").drop_duplicates("date").set_index("date")
+    for col in ("open", "high", "low", "close", "volume"):
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    return df[["open", "high", "low", "close", "volume"]].dropna(subset=["close"])
+
+
+# --------------------------------------------------------------------------- #
+# 2. 上交所 ETF 份额（逐日全量）
+# --------------------------------------------------------------------------- #
+def _fetch_sse_one(day: str) -> pd.DataFrame | None:
+    """抓取某一天上交所全部 ETF 份额。"""
+    for attempt in range(3):
+        try:
+            raw = ak.fund_etf_scale_sse(date=day)
+            if raw is None or raw.empty:
+                return None
+            out = raw.rename(columns={"统计日期": "date", "基金代码": "code", "基金份额": "shares"})
+            out = out[["date", "code", "shares"]].copy()
+            out["date"] = pd.to_datetime(out["date"])
+            out["code"] = out["code"].astype(str).str.zfill(6)
+            out["shares"] = pd.to_numeric(out["shares"], errors="coerce")
+            return out.dropna(subset=["shares"])
+        except Exception:
+            if attempt == 2:
+                return None
+            time.sleep(0.6 * (attempt + 1))
+    return None
+
+
+def fetch_shares_sse(trading_days: pd.DatetimeIndex, refresh: bool = False) -> pd.DataFrame:
+    """返回长表 [date, code, shares]，仅保留池内的上交所 ETF。"""
+    codes = {c for c, (_, ex) in C.ETF_POOL.items() if ex == "SSE"}
+    name = "shares_sse.csv"
+    cached = None if refresh else _read_cache(name)
+
+    frames = []
+    if cached is not None and not cached.empty:
+        frames.append(cached)
+
+    covered = set() if refresh else _load_covered("covered_sse.txt", cached)
+    todo = [d for d in trading_days if d.normalize() not in covered]
+    if todo:
+        print(f"[数据] 抓取上交所 ETF 份额：待补 {len(todo)} 个交易日（首次约 2~4 分钟）")
+        got = []
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            futs = {ex.submit(_fetch_sse_one, d.strftime("%Y%m%d")): d for d in todo}
+            done = 0
+            for fut in as_completed(futs):
+                done += 1
+                res = fut.result()
+                if res is not None:
+                    got.append(res)
+                if done % 100 == 0 or done == len(todo):
+                    print(f"       进度 {done}/{len(todo)}", flush=True)
+        if got:
+            frames.append(pd.concat(got, ignore_index=True))
+        # 无论当日是否返回数据，都记为"已尝试"，避免重复请求
+        _save_covered("covered_sse.txt", todo)
+
+    if not frames:
+        return pd.DataFrame(columns=["date", "code", "shares"])
+
+    df = pd.concat(frames, ignore_index=True)
+    df = df[df["code"].isin(codes)]
+    df = df.drop_duplicates(subset=["date", "code"], keep="last").sort_values(["date", "code"])
+    _write_cache(name, df)
+    return df
+
+
+# --------------------------------------------------------------------------- #
+# 3. 深交所 ETF 份额（区间，单次 <= 6 个月）
+# --------------------------------------------------------------------------- #
+def _szse_range(a: pd.Timestamp, b: pd.Timestamp) -> pd.DataFrame | None:
+    """抓取深交所某区间的 ETF 份额；返回 None 表示彻底失败（不标记覆盖，下次重试）。"""
+    for attempt in range(3):
+        try:
+            raw = ak.fund_scale_daily_szse(
+                start_date=a.strftime("%Y%m%d"),
+                end_date=b.strftime("%Y%m%d"),
+                symbol="ETF",
+            )
+            if raw is None or raw.empty:
+                return pd.DataFrame(columns=["date", "code", "shares"])
+            out = raw.rename(columns={"日期": "date", "基金代码": "code", "基金份额": "shares"})
+            out = out[["date", "code", "shares"]].copy()
+            out["date"] = pd.to_datetime(out["date"])
+            out["code"] = out["code"].astype(str).str.zfill(6)
+            out["shares"] = pd.to_numeric(out["shares"], errors="coerce")
+            return out.dropna(subset=["shares"])
+        except Exception:
+            if attempt == 2:
+                return None
+            time.sleep(1.0 * (attempt + 1))
+    return None
+
+
+def _chunks(start: pd.Timestamp, end: pd.Timestamp, months: int = 3):
+    """按月切块（深交所接口单次跨度有上限，过长会静默截断首段数据）。"""
+    out, cur = [], start
+    while cur <= end:
+        nxt = (cur + pd.offsets.MonthBegin(months)) - pd.Timedelta(days=1)
+        out.append((cur, min(nxt, end)))
+        cur = nxt + pd.Timedelta(days=1)
+    return out
+
+
+def fetch_shares_szse(trading_days: pd.DatetimeIndex, refresh: bool = False) -> pd.DataFrame:
+    codes = {c for c, (_, ex) in C.ETF_POOL.items() if ex == "SZSE"}
+    name = "shares_szse.csv"
+    cached = None if refresh else _read_cache(name)
+
+    frames = []
+    if cached is not None and not cached.empty:
+        frames.append(cached)
+
+    covered = set() if refresh else _load_covered("covered_szse.txt", cached)
+    todo = sorted({d.normalize() for d in trading_days} - covered)
+
+    if todo:
+        print(f"[数据] 抓取深交所 ETF 份额：待补 {len(todo)} 个交易日")
+        chunks = _chunks(min(todo), max(todo), months=3)
+        for i, (a, b) in enumerate(chunks, 1):
+            res = _szse_range(a, b)
+            if res is not None:
+                frames.append(res)
+                _save_covered("covered_szse.txt", [d for d in todo if a <= d <= b])
+            else:
+                print(f"       区间 {a.date()}~{b.date()} 抓取失败，下次重试")
+            if i % 8 == 0 or i == len(chunks):
+                print(f"       进度 {i}/{len(chunks)}  {a.date()} ~ {b.date()}", flush=True)
+
+        # 缺口补抓：长区间会被接口截断，对仍缺失的交易日用 ±5 天窄窗口再要一次
+        have = set() if not frames else set(pd.concat(frames, ignore_index=True)["date"].dt.normalize())
+        missing = [d for d in todo if d not in have][:40]
+        if missing:
+            print(f"[数据] 补抓 {len(missing)} 个缺口交易日 ...")
+            for d in missing:
+                res = _szse_range(d - pd.Timedelta(days=5), d + pd.Timedelta(days=5))
+                if res is not None and not res.empty:
+                    frames.append(res)
+
+    if not frames:
+        return pd.DataFrame(columns=["date", "code", "shares"])
+
+    df = pd.concat(frames, ignore_index=True)
+    df = df[df["code"].isin(codes)]
+    df = df.drop_duplicates(subset=["date", "code"], keep="last").sort_values(["date", "code"])
+    _write_cache(name, df)
+    return df
+
+
+
+# --------------------------------------------------------------------------- #
+# 4. ETF 单位净值
+# --------------------------------------------------------------------------- #
+def fetch_nav(trading_days: pd.DatetimeIndex, refresh: bool = False) -> pd.DataFrame:
+    """长表 [date, code, nav]；只保留池内 ETF。"""
+    name = "etf_nav.csv"
+    cached = None if refresh else _read_cache(name)
+    last_day = trading_days.max().normalize()
+
+    frames = []
+    if cached is not None and not cached.empty:
+        frames.append(cached)
+
+    for code in C.ETF_POOL:
+        sub = None if cached is None or cached.empty else cached[cached["code"] == code]
+        # 缓存已覆盖到最新交易日（容忍 5 个自然日）则跳过
+        if sub is not None and not sub.empty and sub["date"].max() >= last_day - pd.Timedelta(days=5):
+            continue
+        print(f"[数据] 抓取 {code} 单位净值 ...")
+        ok = False
+        for attempt in range(3):
+            try:
+                raw = ak.fund_exchange_nav_hist_em(
+                    fund=code,
+                    start_date=C.START_DATE.replace("-", ""),
+                    end_date=datetime.now().strftime("%Y%m%d"),
+                )
+                if raw is not None and not raw.empty:
+                    out = raw.rename(columns={"净值日期": "date", "单位净值": "nav"})[["date", "nav"]]
+                    out["date"] = pd.to_datetime(out["date"])
+                    out["code"] = code
+                    out["nav"] = pd.to_numeric(out["nav"], errors="coerce")
+                    frames = [f for f in frames if not (f["code"] == code).any()]
+                    frames.append(out.dropna(subset=["nav"]))
+                    ok = True
+                break
+            except Exception as e:
+                if attempt == 2:
+                    print(f"       {code} 净值抓取失败：{type(e).__name__}")
+                time.sleep(1.0)
+        if not ok:
+            print(f"       {code} 无净值数据，将用收盘价兜底")
+
+    if not frames:
+        return pd.DataFrame(columns=["date", "code", "nav"])
+
+    df = pd.concat(frames, ignore_index=True)
+    df = df[df["code"].isin(C.ETF_POOL)]
+    df = df.drop_duplicates(subset=["date", "code"], keep="last").sort_values(["date", "code"])
+    _write_cache(name, df)
+    return df
+
+
+# --------------------------------------------------------------------------- #
+# 5. ETF 收盘价（净值缺失时的兜底）
+# --------------------------------------------------------------------------- #
+def fetch_close_fallback(codes, trading_days, refresh: bool = False) -> pd.DataFrame:
+    name = "etf_close.csv"
+    cached = None if refresh else _read_cache(name)
+    frames = [] if cached is None or cached.empty else [cached]
+    have = set() if cached is None or cached.empty else set(cached["code"].unique())
+
+    for code in codes:
+        if code in have:
+            continue
+        print(f"[数据] 抓取 {code} 收盘价（净值兜底）...")
+        try:
+            raw = ak.fund_etf_hist_em(
+                symbol=code, period="daily",
+                start_date=C.START_DATE.replace("-", ""),
+                end_date=datetime.now().strftime("%Y%m%d"), adjust="",
+            )
+            out = raw.rename(columns={"日期": "date", "收盘": "close"})[["date", "close"]]
+            out["date"] = pd.to_datetime(out["date"])
+            out["code"] = code
+            out["close"] = pd.to_numeric(out["close"], errors="coerce")
+            frames.append(out.dropna(subset=["close"]))
+        except Exception as e:
+            print(f"       {code} 收盘价抓取失败：{type(e).__name__}")
+
+    if not frames:
+        return pd.DataFrame(columns=["date", "code", "close"])
+    df = pd.concat(frames, ignore_index=True).drop_duplicates(subset=["date", "code"], keep="last")
+    _write_cache(name, df)
+    return df
+
+
+# --------------------------------------------------------------------------- #
+# 6. 回测用标的：ETF 前复权收盘价
+# --------------------------------------------------------------------------- #
+def fetch_etf_qfq(code: str = "510300", refresh: bool = False) -> pd.DataFrame:
+    """前复权日线（含分红再投资效果），返回 DatetimeIndex + [close]。"""
+    name = f"etf_{code}_qfq.csv"
+    df = None if refresh else _read_cache(name)
+    if df is None or df.empty:
+        print(f"[数据] 抓取 {code} 前复权日线 ...")
+        raw = ak.fund_etf_hist_em(
+            symbol=code, period="daily",
+            start_date=C.START_DATE.replace("-", ""),
+            end_date=datetime.now().strftime("%Y%m%d"),
+            adjust="qfq",
+        )
+        df = raw.rename(columns={"日期": "date", "收盘": "close", "开盘": "open"})
+        df["date"] = pd.to_datetime(df["date"])
+        _write_cache(name, df)
+
+    df = df[df["date"] >= pd.Timestamp(C.START_DATE)].copy()
+    df = df.sort_values("date").drop_duplicates("date").set_index("date")
+    for col in ("close", "open"):
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+    return df[[c for c in ("open", "close") if c in df.columns]].dropna(subset=["close"])
