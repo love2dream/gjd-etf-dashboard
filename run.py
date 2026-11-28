@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-入口：抓数 -> 计算 -> 策略3 判定 -> 渲染交互看板（含顶部大横幅）-> 微信推送 -> 打开浏览器。
+入口：抓数 -> 计算 -> 策略3 判定 -> 渲染交互看板 -> 微信每日早报 -> 打开浏览器。
 
 用法：
     python run.py              # 增量缓存，首次约 3~6 分钟
@@ -128,11 +128,18 @@ def main() -> int:
         shutil.copyfile(out, alias)
         print(f"[输出] 已同步一份 {C.OUTPUT_ALIAS}（可直接当 GitHub Pages 首页）")
 
-    # ---------------- 5. 微信推送 ----------------
+    # ---------------- 5. 微信推送（每日心跳，有无信号都发） ----------------
     if not args.no_push and C.PUSH_ENABLED:
-        print("\n[推送] 检查是否需要推送 ...")
+        print("\n[推送] 发送每日早报（三大标的 + 强信号覆盖）...")
         try:
-            notifier.notify_if_triggered(st)
+            status = notifier.notify_daily(
+                {"indices": indices, "flow": flow, "shares": shares, "nav": nav},
+                st,
+            )
+            if status == "skip":
+                print("[推送] 本次未发送（未配置 token，或该内容今日已推送过）。")
+            elif status == "fail":
+                print("[推送] 发送失败，已忽略，不影响出图。")
         except Exception as e:                 # noqa: BLE001
             print(f"[推送] 异常，已忽略，不影响出图：{type(e).__name__}: {e}")
 
