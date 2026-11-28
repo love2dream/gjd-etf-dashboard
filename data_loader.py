@@ -85,7 +85,8 @@ def _read_cache(name: str, parse_dates: tuple = ("date",)) -> pd.DataFrame | Non
 
 
 def _write_cache(name: str, df: pd.DataFrame) -> None:
-    df.to_csv(_cache_path(name), index=False, encoding="utf-8-sig")
+    # lineterminator="\n"：Windows 下 pandas 默认写 CRLF，会让 git 每次都判成已修改
+    df.to_csv(_cache_path(name), index=False, encoding="utf-8-sig", lineterminator="\n")
 
 
 # ---- 已抓取日期标记：避免对"交易所当日无数据"的日期反复请求 ----
@@ -104,7 +105,7 @@ def _save_covered(fname: str, dates) -> None:
     path = _cache_path(fname)
     old = _load_covered(fname)
     all_d = sorted(old | {pd.Timestamp(d).normalize() for d in dates})
-    with open(path, "w", encoding="utf-8") as f:
+    with open(path, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join(d.strftime("%Y-%m-%d") for d in all_d))
 
 

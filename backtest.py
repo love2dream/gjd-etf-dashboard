@@ -844,7 +844,7 @@ def write_report(res: dict, path: str = REPORT_HTML) -> str:
 </div></body></html>"""
 
     out = os.path.abspath(path)
-    with open(out, "w", encoding="utf-8") as f:
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
         f.write(html)
     return out
 
@@ -1085,7 +1085,7 @@ def main() -> int:
     res = analyze(data)
     print_report(res)
 
-    with open("backtest_report.json", "w", encoding="utf-8") as f:
+    with open("backtest_report.json", "w", encoding="utf-8", newline="\n") as f:
         json.dump(
             {
                 "range": res["range"],
