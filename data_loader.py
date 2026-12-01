@@ -63,7 +63,7 @@ def _cache_stale(df: pd.DataFrame | None, col: str = "date") -> bool:
     """
     if df is None or df.empty or col not in df.columns:
         return True
-    last = pd.to_datetime(df[col]).max()
+    last = _as_dates(df[col]).max()
     if pd.isna(last):
         return True
     cutoff = pd.Timestamp.today().normalize() - pd.Timedelta(days=C.CACHE_STALE_DAYS)
@@ -78,7 +78,9 @@ def _read_cache(name: str, parse_dates: tuple = ("date",)) -> pd.DataFrame | Non
         df = pd.read_csv(path, dtype={"code": str})
         for col in parse_dates:
             if col in df.columns:
-                df[col] = pd.to_datetime(df[col])
+                # errors="coerce"：缓存被手工改坏/写进字符串时退化成 NaT 而不是抛异常
+                df[col] = pd.to_datetime(df[col], errors="coerce")
+                df = df[df[col].notna()]
         return df
     except Exception:
         return None
@@ -89,6 +91,41 @@ def _write_cache(name: str, df: pd.DataFrame) -> None:
     df.to_csv(_cache_path(name), index=False, encoding="utf-8-sig", lineterminator="\n")
 
 
+# --------------------------------------------------------------------------- #
+# 日期类型安全工具
+#   交易所接口在「区间内无数据」时会返回空表，空表的 date 列是 object dtype，
+#   直接 pd.concat 后再 .dt.normalize() 会抛
+#   AttributeError: Can only use .dt accessor with datetimelike values。
+#   所有拼接 / 取日期集合的地方统一走下面两个函数。
+# --------------------------------------------------------------------------- #
+def _as_dates(series: pd.Series) -> pd.Series:
+    """任意列 → datetime64（无法解析的置 NaT）。空表 / object 列都安全。"""
+    return pd.to_datetime(series, errors="coerce")
+
+
+def _concat_frames(frames, cols) -> pd.DataFrame:
+    """合并若干长表片段：丢掉空表、按列对齐、date 强制转 datetime。"""
+    cols = list(cols)
+    valid = [f for f in frames if f is not None and not f.empty]
+    valid = [f for f in valid if all(c in f.columns for c in cols)]
+    if not valid:
+        return pd.DataFrame(columns=cols)
+    df = pd.concat([f[cols] for f in valid], ignore_index=True)
+    df["date"] = _as_dates(df["date"])
+    return df.dropna(subset=["date"])
+
+
+def _norm_date_set(frames, col: str = "date") -> set:
+    """从若干 DataFrame 里安全取出「已归一化到日」的日期集合。"""
+    valid = [f for f in frames
+             if f is not None and not f.empty and col in f.columns]
+    if not valid:
+        return set()
+    s = pd.concat([f[[col]] for f in valid], ignore_index=True)[col]
+    s = _as_dates(s).dropna()
+    return set(s.dt.normalize())
+
+
 # ---- 已抓取日期标记：避免对"交易所当日无数据"的日期反复请求 ----
 def _load_covered(fname: str, data_df: pd.DataFrame | None = None) -> set:
     path = _cache_path(fname)
@@ -97,7 +134,7 @@ def _load_covered(fname: str, data_df: pd.DataFrame | None = None) -> set:
             return {pd.Timestamp(x.strip()) for x in f if x.strip()}
     # 首次迁移：用已有数据缓存中的日期回填
     if data_df is not None and not data_df.empty:
-        return set(data_df["date"].dt.normalize())
+        return _norm_date_set([data_df])
     return set()
 
 
@@ -132,7 +169,8 @@ def fetch_index(refresh: bool = False, code: str | None = None) -> pd.DataFrame:
                 except Exception:                           # 兼容旧版 AKShare
                     raw = ak.stock_zh_index_daily(symbol=code)
                 df = raw.rename(columns={"date": "date"})
-                df["date"] = pd.to_datetime(df["date"])
+                df["date"] = _as_dates(df["date"])
+                df = df.dropna(subset=["date"])
                 _write_cache(name, df)
                 break
             except Exception as e:                          # noqa: BLE001
@@ -173,7 +211,8 @@ def _fetch_sse_one(day: str):
                 return None
             out = raw.rename(columns={"统计日期": "date", "基金代码": "code", "基金份额": "shares"})
             out = out[["date", "code", "shares"]].copy()
-            out["date"] = pd.to_datetime(out["date"])
+            out["date"] = _as_dates(out["date"])
+            out = out.dropna(subset=["date"])
             out["code"] = out["code"].astype(str).str.zfill(6)
             out["shares"] = pd.to_numeric(out["shares"], errors="coerce")
             return out.dropna(subset=["shares"])
@@ -234,7 +273,9 @@ def fetch_shares_sse(trading_days: pd.DatetimeIndex, refresh: bool = False) -> p
     if not frames:
         return pd.DataFrame(columns=["date", "code", "shares"])
 
-    df = pd.concat(frames, ignore_index=True)
+    df = _concat_frames(frames, ("date", "code", "shares"))
+    if df.empty:
+        return pd.DataFrame(columns=["date", "code", "shares"])
     df = df[df["code"].isin(codes)]
     df = df.drop_duplicates(subset=["date", "code"], keep="last").sort_values(["date", "code"])
     _write_cache(name, df)
@@ -258,7 +299,8 @@ def _szse_range(a: pd.Timestamp, b: pd.Timestamp) -> pd.DataFrame | None:
                 return pd.DataFrame(columns=["date", "code", "shares"])
             out = raw.rename(columns={"日期": "date", "基金代码": "code", "基金份额": "shares"})
             out = out[["date", "code", "shares"]].copy()
-            out["date"] = pd.to_datetime(out["date"])
+            out["date"] = _as_dates(out["date"])
+            out = out.dropna(subset=["date"])
             out["code"] = out["code"].astype(str).str.zfill(6)
             out["shares"] = pd.to_numeric(out["shares"], errors="coerce")
             return out.dropna(subset=["shares"])
@@ -305,7 +347,8 @@ def fetch_shares_szse(trading_days: pd.DatetimeIndex, refresh: bool = False) -> 
                 print(f"       进度 {i}/{len(chunks)}  {a.date()} ~ {b.date()}", flush=True)
 
         # 缺口补抓：长区间会被接口截断，对仍缺失的交易日用 ±5 天窄窗口再要一次
-        have = set() if not frames else set(pd.concat(frames, ignore_index=True)["date"].dt.normalize())
+        # 注意：空返回的片段（object dtype 空表）不能直接 concat 后 .dt，统一走安全函数
+        have = _norm_date_set(frames)
         missing = [d for d in todo if d not in have][:40]
         if missing:
             print(f"[数据] 补抓 {len(missing)} 个缺口交易日 ...")
@@ -317,7 +360,9 @@ def fetch_shares_szse(trading_days: pd.DatetimeIndex, refresh: bool = False) -> 
     if not frames:
         return pd.DataFrame(columns=["date", "code", "shares"])
 
-    df = pd.concat(frames, ignore_index=True)
+    df = _concat_frames(frames, ("date", "code", "shares"))
+    if df.empty:
+        return pd.DataFrame(columns=["date", "code", "shares"])
     df = df[df["code"].isin(codes)]
     df = df.drop_duplicates(subset=["date", "code"], keep="last").sort_values(["date", "code"])
     _write_cache(name, df)
@@ -341,25 +386,33 @@ def fetch_nav(trading_days: pd.DatetimeIndex, refresh: bool = False) -> pd.DataF
     for code in C.ETF_POOL:
         sub = None if cached is None or cached.empty else cached[cached["code"] == code]
         # 缓存已覆盖到最新交易日（容忍 CACHE_STALE_DAYS 个自然日）则跳过
-        if (sub is not None and not sub.empty
-                and sub["date"].max() >= last_day - pd.Timedelta(days=C.CACHE_STALE_DAYS)):
+        sub_last = None if sub is None or sub.empty else _as_dates(sub["date"]).max()
+        if (sub_last is not None and pd.notna(sub_last)
+                and sub_last >= last_day - pd.Timedelta(days=C.CACHE_STALE_DAYS)):
             continue
-        print(f"[数据] 抓取 {code} 单位净值 ...")
+        # 增量抓取：从缓存末日往前留 10 天缓冲开始，避免每次都把 2019 年至今
+        # 全历史翻一遍（该接口按页返回，全量约 97 页/只，10 只就会跑满 10 分钟超时）
+        if sub_last is not None and pd.notna(sub_last):
+            start = (sub_last.normalize() - pd.Timedelta(days=10)).strftime("%Y%m%d")
+        else:
+            start = C.START_DATE.replace("-", "")
+        print(f"[数据] 抓取 {code} 单位净值（自 {start}）...")
         ok = False
         for attempt in range(C.RETRY_TIMES):
             try:
                 _polite()
                 raw = ak.fund_exchange_nav_hist_em(
                     fund=code,
-                    start_date=C.START_DATE.replace("-", ""),
+                    start_date=start,
                     end_date=datetime.now().strftime("%Y%m%d"),
                 )
                 if raw is not None and not raw.empty:
                     out = raw.rename(columns={"净值日期": "date", "单位净值": "nav"})[["date", "nav"]]
-                    out["date"] = pd.to_datetime(out["date"])
+                    out["date"] = _as_dates(out["date"])
+                    out = out.dropna(subset=["date"])
                     out["code"] = code
                     out["nav"] = pd.to_numeric(out["nav"], errors="coerce")
-                    frames = [f for f in frames if not (f["code"] == code).any()]
+                    # 不再整只丢弃旧数据：新片段追加在后面，末尾 keep="last" 去重时新值胜出
                     frames.append(out.dropna(subset=["nav"]))
                     ok = True
                 break
@@ -373,7 +426,10 @@ def fetch_nav(trading_days: pd.DatetimeIndex, refresh: bool = False) -> pd.DataF
     if not frames:
         return pd.DataFrame(columns=["date", "code", "nav"])
 
-    df = pd.concat(frames, ignore_index=True)
+    # 列顺序沿用磁盘上的 date,nav,code，避免每次重写都把整文件算成 diff
+    df = _concat_frames(frames, ("date", "nav", "code"))
+    if df.empty:
+        return pd.DataFrame(columns=["date", "code", "nav"])
     df = df[df["code"].isin(C.ETF_POOL)]
     df = df.drop_duplicates(subset=["date", "code"], keep="last").sort_values(["date", "code"])
     _write_cache(name, df)
@@ -401,7 +457,8 @@ def fetch_close_fallback(codes, trading_days, refresh: bool = False) -> pd.DataF
                 end_date=datetime.now().strftime("%Y%m%d"), adjust="",
             )
             out = raw.rename(columns={"日期": "date", "收盘": "close"})[["date", "close"]]
-            out["date"] = pd.to_datetime(out["date"])
+            out["date"] = _as_dates(out["date"])
+            out = out.dropna(subset=["date"])
             out["code"] = code
             out["close"] = pd.to_numeric(out["close"], errors="coerce")
             frames.append(out.dropna(subset=["close"]))
@@ -410,7 +467,10 @@ def fetch_close_fallback(codes, trading_days, refresh: bool = False) -> pd.DataF
 
     if not frames:
         return pd.DataFrame(columns=["date", "code", "close"])
-    df = pd.concat(frames, ignore_index=True).drop_duplicates(subset=["date", "code"], keep="last")
+    df = _concat_frames(frames, ("date", "code", "close"))
+    if df.empty:
+        return pd.DataFrame(columns=["date", "code", "close"])
+    df = df.drop_duplicates(subset=["date", "code"], keep="last")
     _write_cache(name, df)
     return df
 
@@ -434,7 +494,8 @@ def fetch_etf_qfq(code: str = "510300", refresh: bool = False) -> pd.DataFrame:
                     adjust="qfq",
                 )
                 new = raw.rename(columns={"日期": "date", "收盘": "close", "开盘": "open"})
-                new["date"] = pd.to_datetime(new["date"])
+                new["date"] = _as_dates(new["date"])
+                new = new.dropna(subset=["date"])
                 df = new
                 _write_cache(name, df)
                 break
